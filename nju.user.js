@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南大评教助手 · 非官方
 // @namespace    local.nju.evaluation
-// @version      1.2.1
+// @version      1.2.2
 // @match        https://ehallapp.nju.edu.cn/jwapp/sys/wspjyyapp/*
 // @run-at       document-idle
 // @grant        none
@@ -23,7 +23,8 @@ button:hover{border-color:#a386bf}button:disabled{opacity:.5;cursor:default}#run
 textarea{display:block;width:100%;background:white;border-color:#cdc7d9;cursor:text;margin:6px 0}details{border-top:1px solid #eee;padding:9px 0}summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
 label{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:8px 0}small{display:block;color:#686479}#status{width:100%;white-space:pre-wrap;overflow-wrap:anywhere;max-height:15vh;overflow:auto}
 [hidden]{display:none!important}fieldset{border:none;margin:0;padding:0;min-width:0}
-</style><button id="badge">评教助手</button><main hidden>
+#veil{position:fixed;inset:0;background:#f7f5fa;z-index:-1;display:grid;place-items:center;color:#532c78;font:16px system-ui,sans-serif}
+</style><div id="veil" hidden>正在读取问卷，进度见右下角。可随时停止。</div><button id="badge">评教助手</button><main hidden>
 <header><strong>南大评教助手　·　非官方</strong><button id="hide">收起</button></header>
 <section><fieldset id="edit"><button id="scan">扫描全部待评问卷</button> <button id="single">预览当前问卷</button>
 <small>扫描请先进入「待我评教」列表。单份预览请先打开问卷。已填内容保留，刷新即清空本地设置。</small>
@@ -47,9 +48,21 @@ function guard(){requireOK(!stop,'操作已停止');requireOK(location.hash.star
 const sleep = n=>new Promise(resolve=>setTimeout(resolve,n));
 async function wait(fn,reason,ms=12000){
   const end=Date.now()+ms;
-  do{guard();const v=fn();if(v)return v;await sleep(160)}while(Date.now()<end);
+  do{guard();const v=fn();if(v)return v;await sleep(40)}while(Date.now()<end);
   throw Error(reason);
 }
+// Require two matching observations; a transient empty list does not imply success.
+function stable(read){
+  let previous;
+  return ()=>{
+    const value=read();
+    const key=value ? JSON.stringify(value) : undefined;
+    const ready=key!==undefined && key===previous;
+    previous=key;
+    return ready && value;
+  };
+}
+const loading=()=>all('.app-ajax-loading,.app-loading').some(e=>e.offsetWidth && e.offsetHeight && getComputedStyle(e).opacity!=='0');
 function press(el){
   guard();requireOK(el?.isConnected && !el.disabled && el.getAttribute('aria-disabled')!=='true','控件已变化或不可用');
   el.click();
@@ -67,11 +80,12 @@ async function switchGroup(g){
   requireOK(tab.length===1,'请打开待我评教列表');
   const active=()=>tab[0].closest('li')?.classList.contains('jqx-tabs-title-selected-top');
   if(!active())press(tab[0]);
-  await wait(active,'未切换到'+g);
-  await sleep(500);
-  const n=txt(tab[0]).match(/\d+/);
-  if(n && +n[0])await wait(()=>cards().length,'没有找到待参加卡片，请检查列表');
-  guard();
+  await wait(stable(()=>{
+    if(!active()||loading())return false;
+    const n=txt(tab[0]).match(/\d+/);
+    const keys=cards().map(cardKey);
+    return keys.length || (n && +n[0]===0) ? keys : false;
+  }),'无法确认待评列表已加载：'+g);
 }
 function readForm(){
   const form=oneForm();
@@ -115,15 +129,23 @@ async function openCard(key){
   requireOK(matches.length===1,'卡片重复或状态已变，请重新扫描');
   const btn=all('.card-btn',matches[0]).filter(e=>txt(e)==='立即评教');
   requireOK(btn.length===1,'无法找到评教入口');press(btn[0]);
-  await wait(()=>forms().length,'问卷未打开');
-  await sleep(600);guard();
-  return readForm();
+  let current;
+  await wait(stable(()=>{
+    if(loading()||forms().length!==1)return false;
+    try{
+      current=readForm();
+      const n=txt(oneForm().parentElement).match(/共有\s*(\d+)\s*位老师/);
+      if(n && +n[1]!==current.people.length)return false;
+      return snapshot(current);
+    }catch{return false}
+  }),'问卷未完整加载或题型不支持，请检查当前页面');
+  return current;
 }
 async function closeBlank(){
   const dialog=oneForm().closest('.bh-paper-pile-dialog-container');
   requireOK(dialog,'找不到问卷窗口');
   press(one('.bh-paper-pile-closeIcon',dialog));
-  await wait(()=>!forms().length && tabs().length,'请手动关闭问卷');await sleep(420);
+  await wait(stable(()=>!loading()&&!forms().length&&tabs().length&&cards().length&&cards().map(cardKey)),'请手动关闭问卷');
 }
 function each(fn){
   for(const plan of plans)for(const person of plan.data.people)for(const a of person.answers)fn(a,person,plan);
@@ -158,6 +180,7 @@ async function scan(current){
   else {
     const available=groups.filter(g=>tabs().some(t=>txt(t).startsWith(g)));
     requireOK(available.length,'请先点击「待我评教」，再扫描');
+    $('#veil').hidden=false;
     for(const group of available){
       await switchGroup(group);
       const keys=cards().map(cardKey);
@@ -194,6 +217,7 @@ function verify(plan,live,filled){
 }
 async function fill(plan,live){
   verify(plan,live,false);
+  let changes=0;
   for(const [i,p] of live.people.entries())for(const [j,a] of p.answers.entries()){
     guard();
     const v=plan.data.people[i].answers[j].target;
@@ -209,9 +233,9 @@ async function fill(plan,live){
       for(const ev of ['input','change'])el.dispatchEvent(new Event(ev,{bubbles:true}));
       el.blur();
     }
-    await sleep(55);
+    if(++changes%12===0)await sleep(0);
   }
-  await sleep(350);guard();verify(plan,readForm(),true);
+  await sleep(0);guard();verify(plan,readForm(),true);
 }
 // Only acknowledge an unambiguous submission prompt for the current form.
 function promptButton(confirmed=false,completed=false){
@@ -243,6 +267,16 @@ function promptButton(confirmed=false,completed=false){
 async function submit(plan){
   const btn=all('footer.saveBtn a',oneForm()).filter(e=>txt(e)==='提交');
   requireOK(btn.length===1,'找不到唯一提交按钮');
+  const otherKeys=plans.slice(completed+1).filter(x=>x.group===plan.group).map(x=>x.key);
+  const refreshed=stable(()=>{
+    if(loading()||forms().length)return false;
+    const tab=tabs().find(t=>txt(t).startsWith(plan.group)&&t.closest('li').classList.contains('jqx-tabs-title-selected-top'));
+    if(!tab)return false;
+    const keys=cards().map(cardKey);
+    if(keys.includes(plan.key)||otherKeys.some(k=>!keys.includes(k)))return false;
+    if(!keys.length && !/[（(]\s*0\s*[）)]/.test(txt(tab)) && !success)return false;
+    return [txt(tab),keys];
+  });
   press(btn[0]);
   const seen=new Set();
   let acknowledged=false, success=false;
@@ -257,9 +291,9 @@ async function submit(plan){
       seen.add(ok);press(ok);return false;
     }
     if(all('.bh-bhdialog-container .bh-modal .bh-dialog-con').length)return false;
-    return !forms().length&&tabs().length&&!cards().some(c=>cardKey(c)===plan.key);
+    return refreshed();
   },'无法确认提交结果，请检查弹窗和已评课程。不会自动重试。',30000);
-  await sleep(750);guard();
+  guard();
   requireOK(!forms().length&&tabs().some(t=>txt(t).startsWith(plan.group)&&t.closest('li').classList.contains('jqx-tabs-title-selected-top'))&&!cards().some(c=>cardKey(c)===plan.key),'请核实列表更新情况');
 }
 async function run(){
@@ -286,9 +320,21 @@ async function job(fn){
   if(busy)return;
   busy=true;stop=false;completed=0;
   $('#edit').disabled=$('#run').disabled=true;$('#stop').hidden=false;
-  try{guard();await fn()}catch(e){
+  // Keep animationend events for the site's close callbacks.
+  const motion=document.createElement('style');
+  motion.textContent=`
+    .bh-paper-pile-dialog,.bh-paper-pile-dialog-container,.bh-animated-doubleTime,
+    .bh-bhdialog-container,.bh-dialog-con,.bh-paper-pile-body{
+      animation-duration:1ms!important;animation-delay:0s!important;
+      transition-duration:1ms!important;transition-delay:0s!important;
+    }`;
+  const started=Date.now();
+  try{
+    guard();document.head.append(motion);await fn();
+    if(!stop)msg($('#status').textContent+' 耗时 '+((Date.now()-started)/1000).toFixed(1)+' 秒。');
+  }catch(e){
     msg(e.message+'\n本轮已观察到 '+completed+' 份移出列表。请核对当前页面后再操作。');
-  }finally{busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
+  }finally{motion.remove();$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
 }
 function launch(){
   $('#badge').click();
