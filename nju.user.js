@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南大评教助手 · 非官方
 // @namespace    local.nju.evaluation
-// @version      1.3.0
+// @version      1.3.1
 // @match        https://ehallapp.nju.edu.cn/jwapp/sys/wspjyyapp/*
 // @run-at       document-idle
 // @grant        none
@@ -53,7 +53,7 @@ function guard(){requireOK(!stop,'操作已停止');requireOK(location.hash.star
 const sleep = n=>new Promise(resolve=>setTimeout(resolve,n));
 async function wait(fn,reason,ms=12000){
   const end=Date.now()+ms;
-  do{guard();if(dismissFavorite()){await sleep(40);continue}const v=fn();if(v)return v;await sleep(40)}while(Date.now()<end);
+  do{guard();if(deferAssistant()||dismissFavorite()){await sleep(40);continue}const v=fn();if(v)return v;await sleep(40)}while(Date.now()<end);
   throw Error(reason);
 }
 // Require two matching observations; a transient empty list does not imply success.
@@ -363,6 +363,35 @@ function dismissFavorite(){
   }
   return true;
 }
+// Decline only the navigation shortcut. Keep approved TA forms in their own group.
+let deferredButton=null,taPromptSeen=false;
+function assistantButton(){
+  const dialogs=all('.bh-bhdialog-container .bh-modal .bh-dialog-con');
+  if(dialogs.length!==1)return;
+  const body=all('.bh-dialog-center .bh-dialog-content',dialogs[0]);
+  if(body.length!==1 || !/^该教学班存在助教教师还未评教[，,]立即去评教吗[？?]$/.test(txt(body[0]).replace(/\s/g,'')))return;
+  const buttons=all('.bh-dialog-btnContainerBox a.bh-dialog-btn',dialogs[0]);
+  if(buttons.length===2 && buttons.some(b=>txt(b)==='立即评教'))
+    return buttons.find(b=>txt(b)==='暂时不评');
+}
+function deferAssistant(){
+  if(!skipping)return false;
+  const later=assistantButton();
+  if(!later){deferredButton=null;return false}
+  if(deferredButton!==later && !later.disabled && later.getAttribute('aria-disabled')!=='true'){
+    deferredButton=later;taPromptSeen=true;press(later);
+  }
+  return true;
+}
+function checkAssistantList(){
+  const tab=tabs().find(t=>txt(t).startsWith('助教评教'));
+  const count=tab && txt(tab).match(/\d+/);
+  const active=tab?.closest('li')?.classList.contains('jqx-tabs-title-selected-top');
+  if((count && +count[0]>0) || (active && cards().length))
+    return '助教列表仍有待评项，请重新读取并核对，未自动追加提交。';
+  if(taPromptSeen && !count)return '请在助教评教分组核对剩余任务。';
+  return '';
+}
 async function submit(plan){
   const btn=all('footer.saveBtn a',oneForm()).filter(e=>txt(e)==='提交');
   requireOK(btn.length===1,'找不到唯一提交按钮');
@@ -402,7 +431,7 @@ async function run(){
   const fast=plans[0].fast,grade=$('#uniform').value;
   if(fast){
     requireOK(grades.includes(grade),'请选择统一评分');
-    if(!confirm('将向南大评教系统提交以下 '+plans.length+' 份问卷。空白评分统一填「'+grade+'」，保留已填内容，不写新评语。最喜爱老师均选「暂不推荐」。提交可能无法撤回。确认符合你的实际评价并提交吗？\n'+plans.map(p=>p.key).join('\n')))return;
+    if(!confirm('将向南大评教系统提交以下 '+plans.length+' 份问卷。空白评分统一填「'+grade+'」，保留已填内容，不写新评语。最喜爱老师均选「暂不推荐」。助教提醒选「暂时不评」，随后处理本批助教问卷。提交可能无法撤回。确认符合你的实际评价并提交吗？\n'+plans.map(p=>p.key).join('\n')))return;
     $('#veil').textContent='正在处理问卷，进度见右下角。可随时停止。';
     $('#veil').hidden=false;
   }else prepare();
@@ -412,8 +441,9 @@ async function run(){
     let comments=0;
     each(a=>{if(a.kind==='grade')summary.set(a.target,summary.get(a.target)+1);else if(a.target.trim())comments++});
     const counts=[...summary].map(([g,n])=>g+' '+n+' 项').join('，')+'，评语 '+comments+' 条。';
-    if(!confirm('将向南大评教系统正式提交 '+plans.length+' 份问卷，共 '+list.length+' 人次。\n'+counts+'\n最喜爱老师均选「暂不推荐」。提交后可能无法撤回。确认已核对评分和评语并提交吗？\n'+list.join('\n')))return;
+    if(!confirm('将向南大评教系统正式提交 '+plans.length+' 份问卷，共 '+list.length+' 人次。\n'+counts+'\n最喜爱老师均选「暂不推荐」。助教提醒选「暂时不评」，随后处理本批助教问卷。提交后可能无法撤回。确认已核对评分和评语并提交吗？\n'+list.join('\n')))return;
   }
+  taPromptSeen=false;deferredButton=null;
   let last='';
   for(const plan of plans){
     msg((single?'正在填写':'提交进度 '+completed+'/'+plans.length)+'\n'+(plan.key||''));
@@ -426,10 +456,10 @@ async function run(){
   if(skipping){
     // Give the final deferred recommendation a chance to render.
     const until=Date.now()+1200;
-    await wait(()=>Date.now()>=until,'请检查推荐弹窗',6000);
+    await wait(()=>Date.now()>=until,'请检查推荐或助教提醒弹窗',6000);
     skipping=false;
   }
-  msg(single?'已填入，请在原页面核对。未点击保存或提交。':'待评列表已移除 '+completed+' 份问卷，请在已评课程核对。');
+  msg(single?'已填入，请在原页面核对。未点击保存或提交。':'待评列表已移除 '+completed+' 份问卷，请在已评课程核对。'+checkAssistantList());
   plans=[];render();
 }
 async function job(fn){
@@ -442,7 +472,7 @@ async function job(fn){
     if(!stop)msg($('#status').textContent+' 耗时 '+((Date.now()-started)/1000).toFixed(1)+' 秒。');
   }catch(e){
     msg(e.message+'\n本轮已观察到 '+completed+' 份移出列表。请核对当前页面后再操作。');
-  }finally{skipping=false;declined=new WeakSet();$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
+  }finally{deferredButton=null;skipping=false;declined=new WeakSet();$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
 }
 function launch(){
   $('#badge').click();
