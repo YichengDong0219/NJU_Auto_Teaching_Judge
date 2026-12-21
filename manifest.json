@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "南大评教助手 · 非官方",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "在南大网上评教的待我评教列表集中预览、填写和提交个人评价。",
   "content_scripts": [
     {
