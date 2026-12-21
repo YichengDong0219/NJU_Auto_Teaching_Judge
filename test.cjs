@@ -7,9 +7,10 @@ function element(innerText='',children={}){
   return {innerText,isConnected:true,getAttribute:()=>null,getClientRects:()=>[1],querySelectorAll:s=>children[s]||[],querySelector:s=>children[s]?.[0]};
 }
 const document={...element(),body:stub,createElement:()=>({...stub}),querySelectorAll:s=>s==='.txwj'&&!closed?[form]:[]};
+let now=0;
 const api=vm.runInNewContext(src.slice(0,src.indexOf("$('#scan').onclick"))+
 'return {stable,scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
-{confirm:()=>true,document,location:{hash:'#/xspj'},Option:class{},Event:class{},getComputedStyle:()=>({visibility:'visible'}),setTimeout:fn=>fn()});
+{confirm:()=>true,document,location:{hash:'#/xspj'},Option:class{},Event:class{},getComputedStyle:()=>({visibility:'visible'}),Date:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()}});
 function fixture(n,m){
   const qs=Array.from({length:m},(_,j)=>{
     const rows=Array.from({length:n},(_,i)=>{
@@ -63,10 +64,20 @@ function fixture(n,m){
   const tabs=['期末评教','助教评教'].map((name,k)=>({
     ...element(name+'（1）'),closest:()=>({classList:{contains:()=>group===k}}),click(){group=k}
   }));
+  let opens=0,closeClicks=0,early=0;
   const enter={...element('立即评教'),click(){
     closed=false; fixture(1,group?7:12);
-    const close={...element(),click(){closed=true}};
-    form.closest=()=>element('',{'.bh-paper-pile-closeIcon':[close]});
+    const readyAt=now+900, seq=++opens;
+    let clicks=0;
+    const close={...element(),click(){
+      if(now<readyAt){early++;return}
+      closeClicks++;clicks++;
+      if(seq===1 && clicks===1)return; // site ignored its first close click
+      closed=true;form.isConnected=false;
+    }};
+    const dialog=element('',{'.bh-paper-pile-closeIcon':[close]});
+    Object.defineProperty(dialog,'className',{get:()=>now<readyAt?'bh-paper-pile-dialog-intoUp':''});
+    form.closest=()=>dialog;
     form.querySelector('footer.saveBtn a').click=()=>showPrompt('确定要提交吗？');
   }};
   const card=element('',{'.title':[element('问卷 待参加')],'.bpjs-item':[element('教师--示例课')],'.card-btn':[enter]});
@@ -81,6 +92,8 @@ function fixture(n,m){
   modal=null;
   let state=false;const ready=api.stable(()=>state);assert.ok(!ready());state=['one'];assert.ok(!ready());state=['one','two'];assert.ok(!ready());assert.equal(ready().length,2);state=false;assert.ok(!ready());
   await api.scan(false);
+  assert.equal(early,0);assert.equal(closeClicks,3);assert.equal(opens,2);
+  console.log('PASS wait through 900ms entrance, retry lost close once, reach second questionnaire');
   assert.equal(api.getPlans().length,2);assert.equal(submitted,0);
   for(const plan of api.getPlans()){
     const answers=plan.data.people[0].answers;
@@ -92,6 +105,23 @@ function fixture(n,m){
   console.log('PASS automatic top rating, existing value, blank comment');
   await api.run();assert.equal(submitted,2);assert.equal(confirmations,2);assert.ok(closed);
   console.log('PASS simulated scan and submit across groups');
+  // Repeat the full two-tab scan with several questionnaires per tab.
+  pending=[true,true];tabs[0].innerText='期末评教（23）';tabs[1].innerText='助教评教（8）';
+  const batches=[11,8].map((n,g)=>Array.from({length:n},(_,i)=>element('',{
+    '.title':[element('问卷 待参加')],'.bpjs-item':[element('教师--示例课'+i)],
+    '.card-btn':[{...enter,click(){
+      enter.click();
+      if(g===0 && i===9){
+        const dialog=form.closest();fixture(8,11);form.closest=()=>dialog;
+      }
+    }}]
+  })));
+  const prev=document.querySelectorAll;
+  document.querySelectorAll=s=>s==='.ckdwpj .pj-card'&&closed?batches[group]:prev(s);
+  await api.scan(false);assert.equal(api.getPlans().length,19);
+  assert.equal(api.getPlans()[9].data.people.length,8);
+  assert.equal(early,0);assert.equal(closeClicks,22);assert.equal(submitted,2);
+  console.log('PASS 11+8 scans with no submissions and an eight-teacher form');
   api.halt();assert.throws(()=>api.guard());
   console.log('PASS stop, prompts, mismatch, preservation');
 })().catch(e=>{console.error(e);process.exitCode=1});
