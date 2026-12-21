@@ -10,7 +10,7 @@ function element(innerText='',children={}){
 const document={...element(),body:stub,createElement:()=>({...stub}),querySelectorAll:s=>s==='.txwj'&&!closed?[form]:[]};
 let now=0;const route={hash:'#/xspj'};
 const api=vm.runInNewContext(src.slice(0,src.indexOf("$('#scan').onclick"))+
-'return {quick,targetsFor,stable,scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
+'return {assistantButton,deferAssistant,checkAssistantList,quick,targetsFor,stable,scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
 {confirm:()=>true,document,location:route,Option:class{},Event:class{},getComputedStyle:()=>({visibility:'visible'}),Date:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()}});
 function fixture(n,m){
   const qs=Array.from({length:m},(_,j)=>{
@@ -91,6 +91,21 @@ function fixture(n,m){
   }};
   const card=element('',{'.title':[element('问卷 待参加')],'.bpjs-item':[element('教师0--示例课')],'.card-btn':[enter]});
   document.querySelectorAll=s=>s===modalSelector?(modal?[modal]:[]):s.includes('titleContentWrapper')?tabs:s==='.ckdwpj .pj-card'&&closed&&pending[group]?[card]:orig(s);
+  let taDefers=0;
+  function taReminder(message='该教学班存在助教教师还未评教，立即去评教吗？',other='立即评教'){
+    modal=element('警示',{
+      '.bh-dialog-center .bh-dialog-content':[element(message)],
+      '.bh-dialog-btnContainerBox a.bh-dialog-btn':[
+        {...element(other),click(){throw Error('Unexpected navigation')}},
+        {...element('暂时不评'),click(){taDefers++;modal=null}}
+      ]
+    });
+  }
+  taReminder();assert.equal(api.assistantButton().innerText,'暂时不评');
+  assert.equal(api.deferAssistant(),false);assert.equal(taDefers,0);
+  taReminder('确认放弃该教学班助教评教？');assert.equal(api.assistantButton(),undefined);
+  taReminder(undefined,'放弃评教');assert.equal(api.assistantButton(),undefined);
+  modal=null;
   for(const message of ['确定要提交吗？','是否确定提交？']){
     showPrompt(message);assert.equal(api.promptButton().innerText,'确认');
     assert.equal(api.promptButton(true),undefined);
@@ -159,7 +174,7 @@ function fixture(n,m){
         form.querySelector('footer.saveBtn a').click=()=>{
           queues[g].splice(queues[g].indexOf(row),1);left[g]--;submitted++;
           tabs[g].innerText=['期末评教','助教评教'][g]+'（'+left[g]+'）';
-          closed=true;delayed=now+40;
+          closed=true;delayed=now+40;if(g===0)taReminder();
         };
       }}]
     });
@@ -174,6 +189,9 @@ function fixture(n,m){
   await api.quick();assert.equal(opens,start);await api.run();
   assert.equal(opens-start,19);assert.equal(declines,21);assert.equal(submitted,23);
   assert.deepEqual(left,[0,0]);console.log('PASS 19 single-pass forms including 8 teachers and 19 delayed prompts');
+  assert.equal(taDefers,11);assert.equal(api.checkAssistantList(),'');
+  tabs[1].innerText='助教评教（1）';assert.match(api.checkAssistantList(),/仍有待评/);
+  console.log('PASS 11 TA reminders deferred, 8 TA forms completed once, pending TA warning, negative cases');
   api.halt();assert.throws(()=>api.guard());
   console.log('PASS stop, prompts, mismatch, preservation');
 })().catch(e=>{console.error(e);process.exitCode=1});
