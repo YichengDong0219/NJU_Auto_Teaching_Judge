@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南大评教助手 · 非官方
 // @namespace    local.nju.evaluation
-// @version      1.2.0
+// @version      1.2.1
 // @match        https://ehallapp.nju.edu.cn/jwapp/sys/wspjyyapp/*
 // @run-at       document-idle
 // @grant        none
@@ -214,7 +214,22 @@ async function fill(plan,live){
   await sleep(350);guard();verify(plan,readForm(),true);
 }
 // Only acknowledge an unambiguous submission prompt for the current form.
-function promptButton(){
+function promptButton(confirmed=false,completed=false){
+  const modals=all('.bh-bhdialog-container .bh-modal .bh-dialog-con');
+  if(modals.length){
+    if(modals.length!==1)return;
+    const dialog=modals[0];
+    const body=all('.bh-dialog-center .bh-dialog-content',dialog);
+    if(body.length!==1)return;
+    const message=txt(body[0]).replace(/\s/g,'');
+    const buttons=all('.bh-dialog-btnContainerBox a.bh-dialog-btn',dialog);
+    const ok=buttons.filter(b=>/^(确认|确定)$/.test(txt(b)));
+    if(ok.length!==1 || ok[0].getAttribute('aria-disabled')==='true')return;
+    if(!confirmed && !completed && /^(确定要提交吗|是否确定提交|是否确认提交)[？?]?$/.test(message)
+       && buttons.length===2 && buttons.some(b=>txt(b)==='取消'))return ok[0];
+    if(!completed && /^(提交成功|评教成功)[！!。]?$/.test(message) && buttons.length===1)return ok[0];
+    return;
+  }
   const dialogs=all('[role=dialog],.bh-dialog,.bh-dialog-container,.jqx-window,.layui-layer,.sweet-alert')
     .filter(d=>!d.querySelector('.txwj,.pj-card') && txt(d).length<200);
   for(const d of dialogs){
@@ -230,9 +245,18 @@ async function submit(plan){
   requireOK(btn.length===1,'找不到唯一提交按钮');
   press(btn[0]);
   const seen=new Set();
+  let acknowledged=false, success=false;
   await wait(()=>{
-    const ok=promptButton();
-    if(ok&&!seen.has(ok)&&seen.size<2){seen.add(ok);press(ok);return false}
+    const ok=promptButton(acknowledged,success);
+    if(ok&&!seen.has(ok)&&seen.size<2){
+      const dialog=ok.closest('.bh-dialog-con');
+      if(dialog){
+        if(txt(dialog).includes('成功'))success=true;
+        else acknowledged=true;
+      }
+      seen.add(ok);press(ok);return false;
+    }
+    if(all('.bh-bhdialog-container .bh-modal .bh-dialog-con').length)return false;
     return !forms().length&&tabs().length&&!cards().some(c=>cardKey(c)===plan.key);
   },'无法确认提交结果，请检查弹窗和已评课程。不会自动重试。',30000);
   await sleep(750);guard();
