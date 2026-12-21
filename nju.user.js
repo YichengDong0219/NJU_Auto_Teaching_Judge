@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南大评教助手 · 非官方
 // @namespace    local.nju.evaluation
-// @version      1.2.3
+// @version      1.3.0
 // @match        https://ehallapp.nju.edu.cn/jwapp/sys/wspjyyapp/*
 // @run-at       document-idle
 // @grant        none
@@ -26,9 +26,11 @@ label{display:flex;align-items:center;justify-content:space-between;gap:6px;marg
 #veil{position:fixed;inset:0;background:#f7f5fa;z-index:-1;display:grid;place-items:center;color:#532c78;font:16px system-ui,sans-serif}
 </style><div id="veil" hidden>正在读取问卷，进度见右下角。可随时停止。</div><button id="badge">评教助手</button><main hidden>
 <header><strong>南大评教助手　·　非官方</strong><button id="hide">收起</button></header>
-<section><fieldset id="edit"><button id="scan">扫描全部待评问卷</button> <button id="single">预览当前问卷</button>
-<small>扫描请先进入「待我评教」列表。单份预览请先打开问卷。已填内容保留，刷新即清空本地设置。</small>
-<div id="settings" hidden><label>统一修改评分<select id="grade"></select></label>
+<section><fieldset id="edit"><button id="quick">快速评教</button> <button id="scan">逐题预览</button> <button id="single">预览当前问卷</button>
+<small>快速模式只读课程列表。确认后每份打开一次，保留已有答案，最喜爱老师选「暂不推荐」。</small>
+<div id="preset" hidden><label>空白项统一评分<select id="uniform"></select></label>
+<small>空白评语留空。请核对以下课程，按实际体验评分。如需单独调整请点「逐题预览」。</small>
+<ol id="queue"></ol></div><div id="settings" hidden><label>统一修改评分<select id="grade"></select></label>
 <textarea id="comment" maxlength="300" placeholder="可选，给所有空白评语，可用 {老师} 和 {课程}"></textarea>
 <button id="apply">仅填空白评语</button> <button id="reset">恢复默认</button>
 <small>空白评分默认「很好」。展开姓名即可调整，锁定项为网站原答案。请据实核对。</small>
@@ -42,13 +44,16 @@ const one = (s,r) => {const a=all(s,r); requireOK(a.length===1,'无法唯一定�
 const grades=['很好','较好','一般','较差'];
 function options(el){for(const val of ['',...grades]) el.add(new Option(val||'请选择',val));return el}
 options($('#grade')).options[0].text='选择其他档位';
+options($('#uniform')).value=grades[0];
 const msg = s => $('#status').textContent=s;
 let busy=false, stop=false, plans=[], single=false, completed=0;
-function guard(){requireOK(!stop,'操作已停止');requireOK(location.hash.startsWith('#/xspj'),'请返回学生评教页面')}
+function guard(){requireOK(!stop,'操作已停止');requireOK(location.hash.startsWith('#/xspj') ||
+    ((!location.hash||location.hash==='#') && (skipping||tabs().length||forms().length||favoriteWindows().length)),
+    '请返回学生评教页面')}
 const sleep = n=>new Promise(resolve=>setTimeout(resolve,n));
 async function wait(fn,reason,ms=12000){
   const end=Date.now()+ms;
-  do{guard();const v=fn();if(v)return v;await sleep(40)}while(Date.now()<end);
+  do{guard();if(dismissFavorite()){await sleep(40);continue}const v=fn();if(v)return v;await sleep(40)}while(Date.now()<end);
   throw Error(reason);
 }
 // Require two matching observations; a transient empty list does not imply success.
@@ -184,6 +189,7 @@ function each(fn){
 }
 function render(){
   $('#grade').value='';$('#comment').value='';
+  $('#preset').hidden=true;
   const box=$('#rows');box.replaceChildren();
   $('#settings').hidden=$('#run').hidden=!plans.length;
   $('#run').textContent=single?'填入当前页，不提交':'核对并批量提交';
@@ -204,6 +210,46 @@ function render(){
     box.append(row);
   }
 }
+async function quick(){
+  if(plans.length&&!confirm('切换到快速模式将清除面板中的修改，继续吗？'))return;
+  plans=[];single=false;render();
+  const found=[];
+  const available=groups.filter(g=>tabs().some(t=>txt(t).startsWith(g)));
+  requireOK(available.length&&!forms().length,'请先进入待我评教列表');
+  for(const group of available){
+    await switchGroup(group);
+    const keys=cards().map(cardKey);
+    requireOK(new Set(keys).size===keys.length,'课程卡片重复，已停止');
+    for(const key of keys)found.push({group,key,fast:true});
+  }
+  requireOK(found.length,'没有可处理的待参加问卷');
+  const list=$('#queue');list.replaceChildren();
+  for(const item of found){
+    const li=document.createElement('li');li.textContent=item.key;list.append(li);
+  }
+  plans=found;
+  $('#uniform').value=grades[0];
+  $('#preset').hidden=$('#run').hidden=false;
+  $('#run').textContent='核对并开始快速评教';
+  msg('共 '+plans.length+' 份问卷，尚未打开或提交。');
+}
+function targetsFor(plan,live,grade){
+  const data=snapshot(live);
+  const compact=x=>x.replace(/\s/g,'');
+  const key=compact(plan.key);
+  requireOK(data.people.length && data.people.every(p=>key.endsWith('--'+compact(p.course))),
+    '课程名称与列表不一致，请改用逐题预览');
+  const teacherLabel=key.split('·').slice(1).join('·').split('--')[0];
+  const names=teacherLabel.replace(/等$/,'').split(/[,，、]/);
+  const people=data.people.map(p=>compact(p.name));
+  requireOK(names.every(name=>people.includes(name)) &&
+    (teacherLabel.endsWith('等')||people.length===names.length),'教师与列表不一致，已停止');
+  for(const p of data.people)for(const a of p.answers){
+    a.target=a.value||(a.kind==='grade'?grade:'');
+    requireOK(!a.required||a.target.trim(),'有必填文字题，请改用逐题预览');
+  }
+  return {...plan,data};
+}
 async function scan(current){
   if(plans.length && !confirm('重新扫描会清除面板内的修改，继续吗？'))return;
   plans=[];single=current;render();
@@ -212,6 +258,7 @@ async function scan(current){
   else {
     const available=groups.filter(g=>tabs().some(t=>txt(t).startsWith(g)));
     requireOK(available.length,'请先点击「待我评教」，再扫描');
+    $('#veil').textContent='正在读取问卷，进度见右下角。可随时停止。';
     $('#veil').hidden=false;
     for(const group of available){
       await switchGroup(group);
@@ -296,6 +343,26 @@ function promptButton(confirmed=false,completed=false){
     if(btn.length===1)return btn[0];
   }
 }
+// Only handle an explicit decline inside a teacher recommendation prompt.
+function favoriteWindows(){
+  return all('.jqx-window').filter(box=>
+    /^推荐我最喜爱的?老师$/.test(txt(box.querySelector('h3')).replace(/\s/g,'')));
+}
+let skipping=false,declined=new WeakSet();
+function dismissFavorite(){
+  if(!skipping)return false;
+  const boxes=favoriteWindows();
+  if(!boxes.length){declined=new WeakSet();return false}
+  if(boxes.length!==1)return true;
+  const buttons=all('button',boxes[0]);
+  const later=buttons.filter(b=>txt(b).replace(/\s/g,'')==='暂不推荐');
+  if(later.length!==1 || !buttons.some(b=>txt(b)==='推荐'))return true;
+  const btn=later[0];
+  if(!btn.disabled && !declined.has(btn)){
+    declined.add(btn);press(btn);
+  }
+  return true;
+}
 async function submit(plan){
   const btn=all('footer.saveBtn a',oneForm()).filter(e=>txt(e)==='提交');
   requireOK(btn.length===1,'找不到唯一提交按钮');
@@ -309,10 +376,12 @@ async function submit(plan){
     if(!keys.length && !/[（(]\s*0\s*[）)]/.test(txt(tab)) && !success)return false;
     return [txt(tab),keys];
   });
+  skipping=true;
   press(btn[0]);
   const seen=new Set();
   let acknowledged=false, success=false;
   await wait(()=>{
+    if(favoriteWindows().length)return false;
     const ok=promptButton(acknowledged,success);
     if(ok&&!seen.has(ok)&&seen.size<2){
       const dialog=ok.closest('.bh-dialog-con');
@@ -329,21 +398,36 @@ async function submit(plan){
   requireOK(!forms().length&&tabs().some(t=>txt(t).startsWith(plan.group)&&t.closest('li').classList.contains('jqx-tabs-title-selected-top'))&&!cards().some(c=>cardKey(c)===plan.key),'请核实列表更新情况');
 }
 async function run(){
-  requireOK(plans.length,'请先扫描');prepare();
-  if(!single){
+  requireOK(plans.length,'请先读取列表');
+  const fast=plans[0].fast,grade=$('#uniform').value;
+  if(fast){
+    requireOK(grades.includes(grade),'请选择统一评分');
+    if(!confirm('将向南大评教系统提交以下 '+plans.length+' 份问卷。空白评分统一填「'+grade+'」，保留已填内容，不写新评语。最喜爱老师均选「暂不推荐」。提交可能无法撤回。确认符合你的实际评价并提交吗？\n'+plans.map(p=>p.key).join('\n')))return;
+    $('#veil').textContent='正在处理问卷，进度见右下角。可随时停止。';
+    $('#veil').hidden=false;
+  }else prepare();
+  if(!single&&!fast){
     const list=plans.flatMap(x=>x.data.people.map(p=>p.name+' · '+p.course));
     const summary=new Map(grades.map(g=>[g,0]));
     let comments=0;
     each(a=>{if(a.kind==='grade')summary.set(a.target,summary.get(a.target)+1);else if(a.target.trim())comments++});
     const counts=[...summary].map(([g,n])=>g+' '+n+' 项').join('，')+'，评语 '+comments+' 条。';
-    if(!confirm('将向南大评教系统正式提交 '+plans.length+' 份问卷，共 '+list.length+' 人次。\n'+counts+'\n提交后可能无法撤回。确认已核对评分和评语并提交吗？\n'+list.join('\n')))return;
+    if(!confirm('将向南大评教系统正式提交 '+plans.length+' 份问卷，共 '+list.length+' 人次。\n'+counts+'\n最喜爱老师均选「暂不推荐」。提交后可能无法撤回。确认已核对评分和评语并提交吗？\n'+list.join('\n')))return;
   }
   let last='';
   for(const plan of plans){
     msg((single?'正在填写':'提交进度 '+completed+'/'+plans.length)+'\n'+(plan.key||''));
+    if(skipping)await wait(()=>!favoriteWindows().length,'请检查最喜爱老师推荐弹窗');
     if(!single&&last!==plan.group){await switchGroup(plan.group);last=plan.group}
-    await fill(plan,single?readForm():await openCard(plan.key));
+    const live=single?readForm():await openCard(plan.key);
+    await fill(fast?targetsFor(plan,live,grade):plan,live);
     if(!single){await submit(plan);completed++}
+  }
+  if(skipping){
+    // Give the final deferred recommendation a chance to render.
+    const until=Date.now()+1200;
+    await wait(()=>Date.now()>=until,'请检查推荐弹窗',6000);
+    skipping=false;
   }
   msg(single?'已填入，请在原页面核对。未点击保存或提交。':'待评列表已移除 '+completed+' 份问卷，请在已评课程核对。');
   plans=[];render();
@@ -358,13 +442,13 @@ async function job(fn){
     if(!stop)msg($('#status').textContent+' 耗时 '+((Date.now()-started)/1000).toFixed(1)+' 秒。');
   }catch(e){
     msg(e.message+'\n本轮已观察到 '+completed+' 份移出列表。请核对当前页面后再操作。');
-  }finally{$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
+  }finally{skipping=false;declined=new WeakSet();$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
 }
 function launch(){
   $('#badge').click();
   if(busy || plans.length)return;
   if(forms().length) return job(()=>scan(true));
-  if(tabs().length) return job(()=>scan(false));
+  if(tabs().length) return job(quick);
   msg('请点击网站的「待我评教」，待列表出现后再次点击工具栏图标。');
 }
 if(typeof chrome!=='undefined' && chrome.runtime?.id){
@@ -374,6 +458,7 @@ if(typeof chrome!=='undefined' && chrome.runtime?.id){
     launch();
   });
 }
+$('#quick').onclick=()=>job(quick);
 $('#scan').onclick=()=>job(()=>scan(false));
 $('#single').onclick=()=>job(()=>scan(true));
 $('#run').onclick=()=>job(run);
