@@ -8,7 +8,7 @@ function element(innerText='',children={}){
 }
 const document={...element(),body:stub,createElement:()=>({...stub}),querySelectorAll:s=>s==='.txwj'&&!closed?[form]:[]};
 const api=vm.runInNewContext(src.slice(0,src.indexOf("$('#scan').onclick"))+
-'return {scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
+'return {stable,scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
 {confirm:()=>true,document,location:{hash:'#/xspj'},Option:class{},Event:class{},getComputedStyle:()=>({visibility:'visible'}),setTimeout:fn=>fn()});
 function fixture(n,m){
   const qs=Array.from({length:m},(_,j)=>{
@@ -51,7 +51,7 @@ function fixture(n,m){
   const modalSelector='.bh-bhdialog-container .bh-modal .bh-dialog-con';
   function showPrompt(message){
     const confirmBtn={...element('确认'),closest:()=>modal,click(){
-      confirmations++;modal=null;pending[group]=false;submitted++;closed=true;
+      confirmations++;tabs[group].innerText=['期末评教（0）','助教评教（0）'][group];modal=null;pending[group]=false;submitted++;closed=true;
     }};
     modal=element('提示 '+message+' 确认取消',{
       '.bh-dialog-center .bh-dialog-content':[element(message)],
@@ -79,6 +79,7 @@ function fixture(n,m){
     showPrompt(message);assert.equal(api.promptButton(),undefined);
   }
   modal=null;
+  let state=false;const ready=api.stable(()=>state);assert.ok(!ready());state=['one'];assert.ok(!ready());state=['one','two'];assert.ok(!ready());assert.equal(ready().length,2);state=false;assert.ok(!ready());
   await api.scan(false);
   assert.equal(api.getPlans().length,2);assert.equal(submitted,0);
   for(const plan of api.getPlans()){
