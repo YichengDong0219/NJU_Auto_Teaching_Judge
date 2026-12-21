@@ -47,6 +47,17 @@ function fixture(n,m){
   assert.ok(api.promptButton());
   popup.innerText='提交失败，是否重新提交？';assert.equal(api.promptButton(),undefined);
   popup.innerText='确认放弃评教？';assert.equal(api.promptButton(),undefined);
+  let modal=null, confirmations=0;
+  const modalSelector='.bh-bhdialog-container .bh-modal .bh-dialog-con';
+  function showPrompt(message){
+    const confirmBtn={...element('确认'),closest:()=>modal,click(){
+      confirmations++;modal=null;pending[group]=false;submitted++;closed=true;
+    }};
+    modal=element('提示 '+message+' 确认取消',{
+      '.bh-dialog-center .bh-dialog-content':[element(message)],
+      '.bh-dialog-btnContainerBox a.bh-dialog-btn':[confirmBtn,element('取消')]
+    });
+  }
   let group=0, pending=[true,true], submitted=0;
   closed=true;
   const tabs=['期末评教','助教评教'].map((name,k)=>({
@@ -56,10 +67,18 @@ function fixture(n,m){
     closed=false; fixture(1,group?7:12);
     const close={...element(),click(){closed=true}};
     form.closest=()=>element('',{'.bh-paper-pile-closeIcon':[close]});
-    form.querySelector('footer.saveBtn a').click=()=>{pending[group]=false;submitted++;closed=true};
+    form.querySelector('footer.saveBtn a').click=()=>showPrompt('确定要提交吗？');
   }};
   const card=element('',{'.title':[element('问卷 待参加')],'.bpjs-item':[element('教师--示例课')],'.card-btn':[enter]});
-  document.querySelectorAll=s=>s.includes('titleContentWrapper')?tabs:s==='.ckdwpj .pj-card'&&closed&&pending[group]?[card]:orig(s);
+  document.querySelectorAll=s=>s===modalSelector?(modal?[modal]:[]):s.includes('titleContentWrapper')?tabs:s==='.ckdwpj .pj-card'&&closed&&pending[group]?[card]:orig(s);
+  for(const message of ['确定要提交吗？','是否确定提交？']){
+    showPrompt(message);assert.equal(api.promptButton().innerText,'确认');
+    assert.equal(api.promptButton(true),undefined);
+  }
+  for(const message of ['确定要放弃评教吗？','提交失败，是否确定提交？','是否确定提交全部？']){
+    showPrompt(message);assert.equal(api.promptButton(),undefined);
+  }
+  modal=null;
   await api.scan(false);
   assert.equal(api.getPlans().length,2);assert.equal(submitted,0);
   for(const plan of api.getPlans()){
@@ -70,7 +89,7 @@ function fixture(n,m){
     assert.equal(answers.at(-1).field.value,'');
   }
   console.log('PASS automatic top rating, existing value, blank comment');
-  await api.run();assert.equal(submitted,2);assert.ok(closed);
+  await api.run();assert.equal(submitted,2);assert.equal(confirmations,2);assert.ok(closed);
   console.log('PASS simulated scan and submit across groups');
   api.halt();assert.throws(()=>api.guard());
   console.log('PASS stop, prompts, mismatch, preservation');
