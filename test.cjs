@@ -1,0 +1,91 @@
+// Offline fixtures only. No browser or network access.
+const fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm');
+const src=fs.readFileSync(__dirname+'/nju.user.js','utf8');
+const stub={options:[{}],replaceChildren(){},style:{},append(){},attachShadow(){return this},querySelector(){return this},add(){}};
+let form,closed=false,clicked=0;
+function element(innerText='',children={}){
+  return {innerText,isConnected:true,getAttribute:()=>null,getClientRects:()=>[1],querySelectorAll:s=>children[s]||[],querySelector:s=>children[s]?.[0]};
+}
+const document={...element(),body:stub,createElement:()=>({...stub}),querySelectorAll:s=>s==='.txwj'&&!closed?[form]:[]};
+const api=vm.runInNewContext(src.slice(0,src.indexOf("$('#scan').onclick"))+
+'return {scan,run,getPlans:()=>plans,readForm,snapshot,fill,verify,press,guard,halt(){stop=true},submit,promptButton};})();',
+{confirm:()=>true,document,location:{hash:'#/xspj'},Option:class{},Event:class{},getComputedStyle:()=>({visibility:'visible'}),setTimeout:fn=>fn()});
+function fixture(n,m){
+  const qs=Array.from({length:m},(_,j)=>{
+    const rows=Array.from({length:n},(_,i)=>{
+      const who=element('教师'+i+'\n示例课');
+      const labels=['一般','很好','较差','较好'].map(g=>{
+        const input={checked:!i&&!j&&g==='一般'};
+        const l=element(g,{'input[type=radio]':[input]});
+        l.click=()=>{input.checked=true};return l;
+      });
+      const area={...element(),value:'',focus(){},blur(){},dispatchEvent(){}};
+      return element('',{'.kc-js-array':[who],'label.bh-radio-label':j<m-1?labels:[],textarea:j===m-1?[area]:[]});
+    });
+    return element('',{'.wjzb-card-jskc':rows,'.sc-panel-thingNoImg-1-header':[element(j===m-1?'评语':'* '+j+' 单选')]});
+  });
+  form=element('',{'.wjzb-card':qs,'footer.saveBtn a':[{...element('提交'),click(){clicked++}}]});
+  form.parentElement=element('共 '+m+' 个题目',{'.back-div':[element('测试问卷')]});
+}
+(async()=>{
+  for(const [n,m] of [[2,12],[1,12],[8,11],[1,7]]){
+    fixture(n,m);
+    const data=api.snapshot(api.readForm());
+    assert.equal(data.people.length,n);
+    for(const p of data.people)for(const a of p.answers)a.target=a.value||(a.kind==='text'?p.name+'的评语':'较好');
+    await api.fill({data},api.readForm());
+    assert.equal(api.readForm().people[0].answers[0].value,'一般');
+    assert.equal(api.readForm().people[n-1].answers.at(-1).value,'教师'+(n-1)+'的评语');
+    assert.equal(clicked,0);
+    data.people[0].name='错误';
+    assert.throws(()=>api.verify({data},api.readForm(),true));
+    console.log('PASS',n,m);
+  }
+  const orig=document.querySelectorAll;
+  const popup=element('确认提交问卷？',{'button,a,[role=button]':[element('确定')]});
+  document.querySelectorAll=s=>s.startsWith('[role=dialog]')?[popup]:orig(s);
+  assert.ok(api.promptButton());
+  popup.innerText='提交失败，是否重新提交？';assert.equal(api.promptButton(),undefined);
+  popup.innerText='确认放弃评教？';assert.equal(api.promptButton(),undefined);
+  let group=0, pending=[true,true], submitted=0;
+  closed=true;
+  const tabs=['期末评教','助教评教'].map((name,k)=>({
+    ...element(name+'（1）'),closest:()=>({classList:{contains:()=>group===k}}),click(){group=k}
+  }));
+  const enter={...element('立即评教'),click(){
+    closed=false; fixture(1,group?7:12);
+    const close={...element(),click(){closed=true}};
+    form.closest=()=>element('',{'.bh-paper-pile-closeIcon':[close]});
+    form.querySelector('footer.saveBtn a').click=()=>{pending[group]=false;submitted++;closed=true};
+  }};
+  const card=element('',{'.title':[element('问卷 待参加')],'.bpjs-item':[element('教师--示例课')],'.card-btn':[enter]});
+  document.querySelectorAll=s=>s.includes('titleContentWrapper')?tabs:s==='.ckdwpj .pj-card'&&closed&&pending[group]?[card]:orig(s);
+  await api.scan(false);
+  assert.equal(api.getPlans().length,2);assert.equal(submitted,0);
+  for(const plan of api.getPlans()){
+    const answers=plan.data.people[0].answers;
+    assert.equal(answers[0].field.value,'一般');
+    assert.equal(answers[0].field.disabled,true);
+    assert.ok(answers.slice(1,-1).every(a=>a.field.value==='很好'));
+    assert.equal(answers.at(-1).field.value,'');
+  }
+  console.log('PASS automatic top rating, existing value, blank comment');
+  await api.run();assert.equal(submitted,2);assert.ok(closed);
+  console.log('PASS simulated scan and submit across groups');
+  api.halt();assert.throws(()=>api.guard());
+  console.log('PASS stop, prompts, mismatch, preservation');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+async function toolbarTest(){
+  const manifest=JSON.parse(fs.readFileSync(__dirname+'/manifest.json','utf8'));
+  let click,opened=0,sent=0;
+  const chrome={action:{onClicked:{addListener:f=>click=f}},runtime:{getURL:s=>s},tabs:{
+    async sendMessage(id,msg){assert.equal(msg.type,'nju-start');sent++;if(id===1)return {ready:true};throw Error('no receiver')},
+    async create({url}){assert.equal(url,'help.html');opened++}
+  }};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/'+manifest.background.service_worker,'utf8'),{chrome});
+  await click({id:1});assert.equal(opened,0);
+  await click({id:2});assert.equal(opened,1);assert.equal(sent,2);
+  console.log('PASS toolbar message and help fallback');
+}
+toolbarTest().catch(e=>{console.error(e);process.exitCode=1});
