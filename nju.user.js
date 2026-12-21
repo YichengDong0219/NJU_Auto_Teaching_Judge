@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南大评教助手 · 非官方
 // @namespace    local.nju.evaluation
-// @version      1.2.2
+// @version      1.2.3
 // @match        https://ehallapp.nju.edu.cn/jwapp/sys/wspjyyapp/*
 // @run-at       document-idle
 // @grant        none
@@ -124,6 +124,16 @@ function readForm(){
 }
 function oneForm(){const f=forms();requireOK(f.length===1,'请打开一份评教问卷');return f[0]}
 function snapshot(data){return JSON.parse(JSON.stringify(data,(k,v)=>k==='controls'?undefined:v))}
+// EMAP renders all rows before the paper dialog starts accepting clicks.
+function moving(dialog){
+  return /bh-paper-pile-dialog-(into|out)/.test(dialog.className) ||
+    (dialog.getAnimations?.()||[]).some(a=>a.playState==='running' && a.effect?.getTiming().iterations!==Infinity);
+}
+function settledDialog(form){
+  const dialog=form.closest('.bh-paper-pile-dialog-container');
+  if(!dialog || moving(dialog))return;
+  if(all('.bh-paper-pile-closeIcon',dialog).length===1)return dialog;
+}
 async function openCard(key){
   const matches=cards().filter(c=>cardKey(c)===key);
   requireOK(matches.length===1,'卡片重复或状态已变，请重新扫描');
@@ -131,7 +141,7 @@ async function openCard(key){
   requireOK(btn.length===1,'无法找到评教入口');press(btn[0]);
   let current;
   await wait(stable(()=>{
-    if(loading()||forms().length!==1)return false;
+    if(loading()||forms().length!==1||!settledDialog(oneForm()))return false;
     try{
       current=readForm();
       const n=txt(oneForm().parentElement).match(/共有\s*(\d+)\s*位老师/);
@@ -141,11 +151,33 @@ async function openCard(key){
   }),'问卷未完整加载或题型不支持，请检查当前页面');
   return current;
 }
-async function closeBlank(){
-  const dialog=oneForm().closest('.bh-paper-pile-dialog-container');
-  requireOK(dialog,'找不到问卷窗口');
-  press(one('.bh-paper-pile-closeIcon',dialog));
-  await wait(stable(()=>!loading()&&!forms().length&&tabs().length&&cards().length&&cards().map(cardKey)),'请手动关闭问卷');
+async function closeBlank(expected){
+  const form=oneForm(),dialog=settledDialog(form);
+  requireOK(dialog,'问卷窗口尚未就绪，请检查页面');
+  const unchanged=()=>forms().length===1 && oneForm()===form &&
+    settledDialog(form)===dialog && !loading() &&
+    !all('.bh-bhdialog-container .bh-modal .bh-dialog-con').length &&
+    JSON.stringify(snapshot(readForm()))===JSON.stringify(expected);
+  requireOK(unchanged(),'问卷内容发生变化，已保留当前页面');
+  const button=one('.bh-paper-pile-closeIcon',dialog);
+  press(button);
+  const retryAt=Date.now()+1500;
+  let retry=true;
+  const listReady=stable(()=>{
+    if(loading()||forms().length||!tabs().length)return false;
+    const keys=cards().map(cardKey);
+    return keys.length && keys;
+  });
+  await wait(()=>{
+    if(listReady())return true;
+    // Never target a parent window, another form, or a submit control.
+    if(!form.isConnected || moving(dialog))retry=false;
+    if(retry && Date.now()>=retryAt){
+      retry=false;
+      if(unchanged() && one('.bh-paper-pile-closeIcon',dialog)===button)press(button);
+    }
+    return false;
+  },'未能返回列表，请关闭当前问卷后重新扫描');
 }
 function each(fn){
   for(const plan of plans)for(const person of plan.data.people)for(const a of person.answers)fn(a,person,plan);
@@ -187,7 +219,7 @@ async function scan(current){
       for(const [i,key] of keys.entries()){
         msg('读取 '+group+' '+(i+1)+'/'+keys.length+'\n'+key);
         const data=snapshot(await openCard(key));
-        found.push({group,key,data});await closeBlank();
+        found.push({group,key,data});await closeBlank(data);
       }
     }
   }
@@ -320,21 +352,13 @@ async function job(fn){
   if(busy)return;
   busy=true;stop=false;completed=0;
   $('#edit').disabled=$('#run').disabled=true;$('#stop').hidden=false;
-  // Keep animationend events for the site's close callbacks.
-  const motion=document.createElement('style');
-  motion.textContent=`
-    .bh-paper-pile-dialog,.bh-paper-pile-dialog-container,.bh-animated-doubleTime,
-    .bh-bhdialog-container,.bh-dialog-con,.bh-paper-pile-body{
-      animation-duration:1ms!important;animation-delay:0s!important;
-      transition-duration:1ms!important;transition-delay:0s!important;
-    }`;
   const started=Date.now();
   try{
-    guard();document.head.append(motion);await fn();
+    guard();await fn();
     if(!stop)msg($('#status').textContent+' 耗时 '+((Date.now()-started)/1000).toFixed(1)+' 秒。');
   }catch(e){
     msg(e.message+'\n本轮已观察到 '+completed+' 份移出列表。请核对当前页面后再操作。');
-  }finally{motion.remove();$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
+  }finally{$('#veil').hidden=true;busy=false;$('#edit').disabled=$('#run').disabled=false;$('#stop').hidden=true}
 }
 function launch(){
   $('#badge').click();
